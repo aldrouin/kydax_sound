@@ -4,11 +4,11 @@
 - one per configured channel group: a single slider driving every channel
   in the group
 
-The slider moves smoothly from silent up to the channel's configured 100%,
-so dragging feels natural; it deliberately does not snap to the per-level
-volumes, which are what the percentage toggles use. Its top end is the
-channel's 100%, so a channel can never be driven past that - the speakers
-are protected.
+The slider follows each channel's level table: 0% is off, every configured
+level sits at its own percentage (the slider at 50% is the volume typed for
+level 50) and positions in between are proportional. Its top end is the
+channel's highest level, so a channel can never be driven past that - the
+speakers are protected.
 """
 
 from __future__ import annotations
@@ -66,17 +66,11 @@ class _BasePlayer(KydaxSoundEntity, MediaPlayerEntity):
         raise NotImplementedError
 
     def _current_fraction(self) -> float | None:
-        """Average slider position of the members; None while unknown."""
-        values = [
-            fraction
-            for fraction in (
-                self._hub.channel_fraction(n) for n in self._numbers
-            )
-            if fraction is not None
-        ]
-        if not values:
+        """Slider position of the members, 0.0-1.0; None while unknown."""
+        level = self._hub.slider_level(self._numbers)
+        if level is None:
             return None
-        return sum(values) / len(values)
+        return max(0.0, min(1.0, level / 100))
 
     @property
     def state(self) -> MediaPlayerState:
@@ -97,17 +91,17 @@ class _BasePlayer(KydaxSoundEntity, MediaPlayerEntity):
         return None if fraction is None else fraction == 0
 
     async def async_set_volume_level(self, volume: float) -> None:
-        await self._hub.async_set_channels_fraction(self._numbers, volume)
+        await self._hub.async_set_channels_pct(self._numbers, volume * 100)
 
     async def async_mute_volume(self, mute: bool) -> None:
         if mute:
             fraction = self._current_fraction()
             if fraction:
                 self._last_nonzero = fraction
-            await self._hub.async_set_channels_fraction(self._numbers, 0.0)
+            await self._hub.async_set_channels_pct(self._numbers, 0.0)
         else:
-            await self._hub.async_set_channels_fraction(
-                self._numbers, self._last_nonzero
+            await self._hub.async_set_channels_pct(
+                self._numbers, self._last_nonzero * 100
             )
 
 

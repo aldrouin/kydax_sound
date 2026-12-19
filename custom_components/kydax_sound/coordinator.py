@@ -30,15 +30,13 @@ from .const import (
     DEFAULT_LEVELS,
     DEFAULT_MUSISELECT_PORT,
     DEFAULT_PORT,
-    FADER_MIN_DB,
     POSITION_MAX,
     POLL_SECONDS,
     channel_db_for_level,
-    channel_fraction_for_db,
     channel_level_for_db,
     channel_max_db,
-    channel_position_for_fraction,
     channel_position_for_level,
+    channel_slider_level_for_db,
     db_to_position,
     position_to_db,
     signal_update,
@@ -309,28 +307,6 @@ class KydaxSoundHub:
 
     # --- per-channel volume (media players) -----------------------------------
 
-    def channel_pct(self, number: int) -> float | None:
-        """The channel's current volume as a percentage of its level table.
-
-        None until the position is known. Channels whose levels are all the
-        same dB fall back to their position relative to that level.
-        """
-        position = self.channel_positions.get(number)
-        channel = self.channels.get(number)
-        if position is None or channel is None:
-            return None
-        if position == 0:
-            return 0.0
-        db = position_to_db(position)
-        pct = channel_level_for_db(channel, db)
-        if pct is not None:
-            return pct
-        maximum = channel_max_db(channel)
-        if maximum <= FADER_MIN_DB:
-            return 0.0
-        span = maximum - FADER_MIN_DB
-        return max(0.0, min(100.0, (db - FADER_MIN_DB) / span * 100))
-
     def channel_db(self, number: int) -> float | None:
         """The channel's current volume in dB, None while unknown."""
         position = self.channel_positions.get(number)
@@ -338,39 +314,35 @@ class KydaxSoundHub:
             return None
         return position_to_db(position)
 
-    def channel_fraction(self, number: int) -> float | None:
-        """The channel's slider position, 0.0-1.0 of its capped range."""
-        db = self.channel_db(number)
-        channel = self.channels.get(number)
-        if db is None or channel is None:
-            return None
-        return channel_fraction_for_db(channel, db)
+    def slider_level(self, numbers: list[int]) -> float | None:
+        """The slider percentage for one channel or a group of channels.
 
-    async def async_set_channels_fraction(
-        self, numbers: list[int], fraction: float
-    ) -> None:
-        """Move channels' sliders to a fraction of their capped range.
-
-        Smooth, unlike the percentage levels, which use each channel's
-        configured dB per level.
+        Each channel reads through its own level table, so a channel playing
+        its level-50 volume shows 50%. For a group this is the average of
+        its members; members whose current volume is shared by several
+        levels cannot tell which one is meant, so they only count when no
+        other member can. None while no position is known.
         """
-        unknown = [n for n in numbers if n not in self.channels]
-        if unknown:
-            raise HomeAssistantError(f"Unknown channel(s): {unknown}")
-        paused = self.paused_channels
-        written: dict[int, int] = {}
-        try:
-            for number in numbers:
-                if number in paused:
-                    continue
-                written[number] = await self._async_write(
-                    number,
-                    channel_position_for_fraction(self.channels[number], fraction),
-                )
-        except SymetrixError as err:
-            raise HomeAssistantError(f"Volume change failed: {err}") from err
-        self._update_level_from_positions(written)
-        self._dispatch()
+        definite: list[float] = []
+        ambiguous: list[float] = []
+        for number in numbers:
+            position = self.channel_positions.get(number)
+            channel = self.channels.get(number)
+            if position is None or channel is None:
+                continue
+            if position == 0:
+                definite.append(0.0)
+                continue
+            db = position_to_db(position)
+            value = channel_slider_level_for_db(channel, db)
+            if channel_level_for_db(channel, db) is None:
+                ambiguous.append(value)
+            else:
+                definite.append(value)
+        values = definite or ambiguous
+        if not values:
+            return None
+        return sum(values) / len(values)
 
     async def async_set_channels_db(
         self, numbers: list[int], db: float

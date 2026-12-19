@@ -173,27 +173,35 @@ def channel_level_for_db(channel: dict, db: float) -> float | None:
     return float(points[-1][0])
 
 
-def channel_fraction_for_db(channel: dict, db: float) -> float:
-    """Where a dB sits on the channel's slider, 0.0 to 1.0.
+def channel_slider_level_for_db(channel: dict, db: float) -> float:
+    """Where a dB sits on the channel's slider, as a level percentage.
 
-    The slider is a smooth range from the fader minimum up to the channel's
-    configured 100% - it deliberately does not follow the per-level table,
-    which would make dragging feel like it jumps between steps.
+    The slider follows the channel's own level table: 0% is off, every
+    configured level sits at its percentage, and the highest level - the
+    channel's maximum - is the top. Between two levels the position is
+    proportional, so the slider at 50% is the volume typed for level 50,
+    not the middle of the appliance's fader.
+
+    Unlike channel_level_for_db this always answers: a volume shared by
+    several levels reads as the lowest of them, except the maximum, which
+    reads as the top level.
     """
+    table = channel_level_table(channel)
     ceiling = channel_max_db(channel)
-    if ceiling <= FADER_MIN_DB:
+    if not table or ceiling <= FADER_MIN_DB or db <= FADER_MIN_DB:
         return 0.0
-    fraction = (db - FADER_MIN_DB) / (ceiling - FADER_MIN_DB)
-    return max(0.0, min(1.0, fraction))
-
-
-def channel_position_for_fraction(channel: dict, fraction: float) -> int:
-    """The controller position for a slider at a fraction of its range."""
-    fraction = max(0.0, min(1.0, fraction))
-    ceiling = channel_max_db(channel)
-    if ceiling <= FADER_MIN_DB:
-        return 0
-    return db_to_position(FADER_MIN_DB + fraction * (ceiling - FADER_MIN_DB))
+    top = float(max(table))
+    if db >= ceiling - LEVEL_MATCH_DB:
+        return top
+    # same ceiling as the writes: a lower level mistyped louder than the
+    # top one plays at the maximum, so it reads as the maximum too
+    points = [(0, FADER_MIN_DB)] + [
+        (level, min(value, ceiling)) for level, value in sorted(table.items())
+    ]
+    for (l1, d1), (l2, d2) in zip(points, points[1:]):
+        if d2 > d1 and d1 <= db <= d2:
+            return l1 + (l2 - l1) * (db - d1) / (d2 - d1)
+    return top
 
 
 def signal_update(entry_id: str) -> str:
